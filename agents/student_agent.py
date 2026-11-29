@@ -143,7 +143,7 @@ class StudentAgent(Agent):
                 )
             if (
                 winner == EMPTY
-                and score <= alpha_before
+                and score == alpha_before
                 and original_order[move] < original_order[best_move]
             ):
                 # A cutoff may return only an upper bound. Re-search an earlier
@@ -171,17 +171,12 @@ class StudentAgent(Agent):
     def _minimax(
         self, board, reserves, to_move, player, opponent, depth, alpha, beta, deadline
     ):
-        """Return a terminal-only alpha-beta score from player's perspective."""
+        """alpha-beta score from player's side"""
         if time.perf_counter() >= deadline:
             raise _SearchTimeout
         self.search_nodes += 1
         if depth == 0:
-            # todo: return evaluate once the heuristic is ready, for now return neutral score <--- Jacob's work
-            return 0
-        # if depth == 0:
-        #     return self.evaluate(
-        #         board, reserves, player, opponent
-        #     )
+            return self.evaluate(board, reserves, player, opponent)
 
         # todo: cache scores by state, depth, and player to move
         # current: repeated states are searched again
@@ -548,20 +543,49 @@ class StudentAgent(Agent):
         - Vulnerability: check the opponent's reserves and bigger pieces they can move from the board
         """
         # TODO: benchmark evaluation cost before increasing search depth
-        #TODO find time / space complexities
         #TODO consider last mover
         
-        score = WEIGHTS["lines"] * self._score_lines(board, reserves, player, opponent)
-        score += WEIGHTS["reserves"] * self._score_reserves(board, reserves, player, opponent)
-        score += WEIGHTS["threats"] * self._score_threats(board, reserves, player, opponent)
-        score += WEIGHTS["vulnerability"] * self._score_vulnerability(board, reserves, player, opponent)
+        # lines and vulnerability use the same stacks
+        view = self._eval_view(board)
+        counts = reserves.tolist()
+
+        targets = {player: set(), opponent: set()}
+        score = WEIGHTS["lines"] * self._score_lines(board, reserves, player, opponent, view, targets)
+        score += WEIGHTS["reserves"] * self._score_reserves(board, counts, player, opponent)
+        score += WEIGHTS["threats"] * self._score_threats(board, reserves, player, opponent, targets)
+        score += WEIGHTS["vulnerability"] * self._score_vulnerability(board, counts, player, opponent, view)
         
         return score
 
-    def _score_lines(self, board, reserves, player, opponent):
+    def _eval_view(self, board):
+        """top owner, size and who's right below"""
+        owners = board[:, :, SMALL].copy()
+        sizes = np.full_like(owners, -1)
+        mask = (owners == PLAYER_1) | (owners == PLAYER_2)
+        sizes[mask] = SMALL
+        below = np.zeros_like(owners)
+
+        # small -> large, keep the old top before covering it
+        for size in (MEDIUM, LARGE):
+            layer = board[:, :, size]
+            mask = (layer == PLAYER_1) | (layer == PLAYER_2)
+            below[mask] = owners[mask]
+            owners[mask] = layer[mask]
+            sizes[mask] = size
+        return owners, sizes, below
+
+    def _score_lines(self, board, reserves, player, opponent, view=None, targets=None):
         """how close we are to a line vs them"""
-        owners, sizes = top_view(board)
+        if view is None:
+            view = self._eval_view(board)
+        owners, sizes, below = view
         lines = self._line_features(owners, sizes, player, opponent)
+        # on a finished board a move could just keep an existing win
+        finished = False
+        for line in lines:
+            if len(line["own_sizes"]) == WIN_LENGTH or len(line["opponent_sizes"]) == WIN_LENGTH:
+                finished = True
+                break
         line_base = 10
         size_bonus = 2
         win_bonus = 10000
@@ -572,7 +596,11 @@ class StudentAgent(Agent):
         # so we dont have to increment and decrement as we go
         for side in [player, opponent]:
             side_score = 0
-            moves = None
+            if finished:
+                wins = self._winning_moves(board, reserves, side)
+                if targets is not None:
+                    for move in wins:
+                        targets[side].add(move.dest)
             
             for line in lines:
                 if side == player:
@@ -604,37 +632,50 @@ class StudentAgent(Agent):
                         target = (r, c)
                         break # we already know 3 filled cells so finding an empty means we can break
                 
-                # only generate moves if gives useful info, doing at top would waste compute
-                if moves is None:
-                    moves = get_valid_moves(board, reserves, side)
-                    
-                # aiming to fill the target cell (or cover)
-                for move in moves:
-                    if move.dest != target:
-                        continue
-                    
-                    # dont wanna corrupt, so copy then try 
-                    next_board, next_reserves = copy_state(board, reserves)
-                    execute_move(next_board, next_reserves, side, move)
-                    next_owners, _ = top_view(next_board)
-                    
-                    # moving from this line might leave a new gap
-                    complete = True
-                    for r, c in line["cells"]:
-                        if next_owners[r, c] != side:
-                            complete = False
+                if finished:
+                    can_win = False
+                    for move in wins:
+                        if move.dest == target and (move.src not in line["cells"] or below[move.src] == side):
+                            can_win = True
                             break
-                        
-                    # uncovered their line so no good
-                    if complete and check_winner(next_board, side) == side:
-                        side_score += win_bonus
-                        break
-                        
+                else:
+                    can_win = self._can_finish_line(board, reserves, side, view, line["cells"], target)
+
+                if can_win:
+                    side_score += win_bonus
+                    if targets is not None:
+                        targets[side].add(target)
+
             if side == player:
                 score += side_score
             else:
                 score -= side_score
         return score
+
+    def _can_finish_line(self, board, reserves, side, view, cells, target):
+        owners, sizes, below = view
+        for size in range(int(sizes[target]) + 1, NUM_SIZES):
+            if reserves[side, size] > 0:
+                return True # placing from reserve leaves the rest of the line alone
+
+        if not ALLOW_MOVES:
+            return False
+        for r in range(BOARD_SIZE):
+            for c in range(BOARD_SIZE):
+                src = (r, c)
+                if owners[src] != side or sizes[src] <= sizes[target]:
+                    continue
+                if src in cells and below[src] != side:
+                    continue # moving from here leaves a gap
+                if below[src] != 3 - side:
+                    return True
+                # lifting this piece might uncover their win
+                next_board, next_reserves = copy_state(board, reserves)
+                move = Move(src, target, int(sizes[src]))
+                execute_move(next_board, next_reserves, side, move)
+                if check_winner(next_board, side) == side:
+                    return True
+        return False
 
     def _score_reserves(self, board, reserves, player, opponent):
         """what the pieces left in reserve are worth"""
@@ -653,25 +694,24 @@ class StudentAgent(Agent):
             
         return score
 
-    def _score_threats(self, board, reserves, player, opponent):
+    def _score_threats(self, board, reserves, player, opponent, targets=None):
         """winning cells for us vs them"""
         
+        if targets is None:
+            targets = {player: set(), opponent: set()}
+            self._score_lines(board, reserves, player, opponent, targets=targets)
+
         score = 0
         for side, sign in [(player, 1), (opponent, -1)]:
-            targets = set() # DISTINCT winning cells, if len > 1 theres a fork
-            
-            for move in self._winning_moves(board, reserves, side):
-                targets.add(move.dest)
-                
             # weight 2 ways to win same as >2
-            if len(targets) >= 2:
+            if len(targets[side]) >= 2:
                 score += sign * 1000
-            elif len(targets) == 1:
+            elif len(targets[side]) == 1:
                 score += sign # line score already gives a bonus for this
                 
         return score
 
-    def _score_vulnerability(self, board, reserves, player, opponent):
+    def _score_vulnerability(self, board, reserves, player, opponent, view=None):
         """
         asks for each side
             for each top piece that side has: 
@@ -679,7 +719,9 @@ class StudentAgent(Agent):
                 2. if we can move it, what would that uncover?
         """
         
-        owners, sizes = top_view(board)
+        if view is None:
+            view = self._eval_view(board)
+        owners, sizes, below = view
         score = 0
         
         # our piece at risk -> -1
@@ -697,9 +739,8 @@ class StudentAgent(Agent):
                         score += penalty
                         
                     if ALLOW_MOVES:
-                        below, _ = self._piece_below(board, r, c)
                         # moving this piece would uncover one of theirs
-                        if below == other:
+                        if below[r, c] == other:
                             score += penalty
         return score
 
@@ -751,7 +792,7 @@ class StudentAgent(Agent):
         # one bool per size, no duplicates
         available = [False] * NUM_SIZES
         for size in range(NUM_SIZES):
-            if reserves[player, size] > 0:
+            if reserves[player][size] > 0:
                 available[size] = True
 
         if ALLOW_MOVES:

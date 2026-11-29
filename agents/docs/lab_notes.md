@@ -216,3 +216,11 @@ A small reserve-weight pilot (`WEIGHTS["reserves"] = 8`) reduced the Large-openi
 - Future work should make a genuinely cheap static evaluator, then tune weights on separate training seeds before rerunning held-out paired matches.
 
 The rejected activation variants existed only in `/tmp`; neither was committed.
+
+## 2026-11-28 — fast leaf evaluation and root ties
+
+Enabled the fast evaluator at depth zero. At the root, an earlier move only gets searched again if its upper bound equals the best score so far.
+
+Against the tactical snapshot (`50ff698`), the agent went **19-1-0 (W-D-L)** on seeds 10–19 with seats swapped and strict timing. It won 9/10 as P1 and 10/10 as P2. Mean step was 0.55 s, max was 1.75 s, with no strikes or forfeits.
+
+Replayed the agent's first and middle turn from each game. All 40 sampled searches completed depth three. Within each turn, counted repeats by board, reserves, side to move and remaining depth. At the leaves, 35,614 of 169,666 visits repeated (21.0%). Above the leaves, only 76 of 11,915 repeated (0.6%). A per-turn evaluation cache is the smaller experiment to try first.
