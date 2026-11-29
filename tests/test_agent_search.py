@@ -11,10 +11,13 @@ from tests.fixtures import (immediate_win_state, opponent_threat_state,
                             uncovering_risk_state)
 
 
+_EVAL_AGENT = StudentAgent()
+
+
 def exhaustive_minimax(board, reserves, to_move, player, opponent, depth):
-    """Return the terminal-only minimax score without pruning."""
+    """Return the depth-limited minimax score without pruning."""
     if depth == 0:
-        return 0
+        return _EVAL_AGENT.evaluate(board, reserves, player, opponent)
 
     moves = get_valid_moves(board, reserves, to_move)
     if not moves:
