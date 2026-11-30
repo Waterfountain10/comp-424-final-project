@@ -224,3 +224,59 @@ Enabled the fast evaluator at depth zero. At the root, an earlier move only gets
 Against the tactical snapshot (`50ff698`), the agent went **19-1-0 (W-D-L)** on seeds 10–19 with seats swapped and strict timing. It won 9/10 as P1 and 10/10 as P2. Mean step was 0.55 s, max was 1.75 s, with no strikes or forfeits.
 
 Replayed the agent's first and middle turn from each game. All 40 sampled searches completed depth three. Within each turn, counted repeats by board, reserves, side to move and remaining depth. At the leaves, 35,614 of 169,666 visits repeated (21.0%). Above the leaves, only 76 of 11,915 repeated (0.6%). A per-turn evaluation cache is the smaller experiment to try first.
+
+
+
+## 2026-11-29 — faster successor generation
+
+### Goal
+
+Reduce the cost of generating and checking child positions during search. Profiling the eval-speed agent (`388a60e`) showed about 70% of search time in `_ordered_children`, with `helpers.check_winner` alone about 44% (≈295k calls over 18 sampled positions). `execute_move` also re-validates every move, even though every searched move comes from `get_valid_moves`.
+
+### Change
+
+- `_execute_child`: copy the state and play a move without `execute_move`'s legality re-check.
+- `_find_winner`: same result as `check_winner`, computed with plain Python lists instead of numpy (opponent checked first, as in rule 26).
+- Replaced `copy_state` + `execute_move` + `check_winner` in `_has_winning_move`, `_fork_candidate_moves`, `_is_forced_fork`, `_ordered_children` and `_winning_moves`. Jacob's `_can_finish_line` is unchanged.
+- New `tests/test_agent_successors.py`: both methods match the course helpers on every legal move from the tactical fixtures and from 10 full games, including the uncovering case.
+- Fixed `tests/test_agent_search.py`: the reference minimax now uses `evaluate` at depth 0, matching the leaf scoring added in `388a60e`. The alpha-beta regression test was failing on `388a60e` without this.
+
+Per child, generation and winner check dropped from about 29 µs to about 10 µs. All 38 tests pass.
+
+### Commands
+
+```bash
+git show origin/jacob/eval-speed:agents/student_agent.py > ~/comp424-baselines/jacob_eval_speed.py
+git show 50ff698:agents/student_agent.py > ~/comp424-baselines/tactical_50ff698.py
+git show origin/main:agents/student_agent.py > ~/comp424-baselines/main_alphabeta.py
+python simulator.py --player_1 <agent> --player_2 <opponent> --autoplay --autoplay_runs <n> --strict --seed <s> --quiet
+```
+
+### Results
+
+Common opponent: tactical snapshot (`50ff698`), seeds 10–29, 40 games each:
+
+| Agent | W | D | L | Score | Mean step | Max step |
+|---|---:|---:|---:|---:|---:|---:|
+| eval-speed (`388a60e`) | 35 | 5 | 0 | 93.8% | 0.84 s | 1.75 s |
+| faster successors | 36 | 4 | 0 | 95.0% | 0.72 s | 1.75 s |
+
+Common opponent: original alpha-beta (`1348535`), seeds 30–49, 40 games each:
+
+| Agent | W | D | L | Score | Mean step | Max step |
+|---|---:|---:|---:|---:|---:|---:|
+| eval-speed (`388a60e`) | 34 | 6 | 0 | 92.5% | 0.87 s | 1.79 s |
+| faster successors | 34 | 5 | 1 | 91.2% | 0.81 s | 1.75 s |
+
+Other runs (seeds 10–19, 20 games):
+
+- vs `greedy_agent`: 20-0-0, mean step 0.68 s, max 1.71 s.
+- Head-to-head vs eval-speed: 7-10-3.
+- Noise check, eval-speed vs an identical copy: 4-12-4, max step 1.81 s.
+
+### Conclusion
+
+- Same playing strength within noise: 69-11-0 before vs 70-9-1 after across both common opponents (80 games). The self-play noise check (4-12-4) shows that 20-game head-to-heads cannot separate agents this close.
+- Mean step time 7–14% lower in full games.
+- The baseline exceeded its own 1.75 s internal deadline (max 1.81 s), because deadline checks only happen between units of work. The faster version stayed at or below 1.75 s in every run. The margin to the 2.0 s tournament limit is under 0.2 s, so consider raising `SEARCH_MARGIN`.
+- Depth 4 still does not complete within the time limit. The remaining cost is in leaf evaluation and the root `exact` tactical checks.
