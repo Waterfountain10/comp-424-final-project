@@ -14,6 +14,7 @@ from helpers import (
     copy_state,
     execute_move,
     get_valid_moves,
+    state_key,
     top_view,
 )
 from store import register_agent
@@ -21,6 +22,7 @@ from store import register_agent
 SEARCH_DEPTH = 2
 MAX_SEARCH_DEPTH = 3  # todo: raise after evaluation and move ordering are faster
 SEARCH_MARGIN = 0.25
+REPEAT_PENALTY = 50
 WIN_SCORE = 1_000_000
 SEARCH_BOUND = WIN_SCORE * 2
 WEIGHTS = {"lines": 1, "reserves": 1, "threats": 1, "vulnerability": 1}
@@ -47,6 +49,17 @@ class StudentAgent(Agent):
         self._cell_lines = {}
         self._line_intersections = ()
 
+        # lines through each cell, so _find_winner only checks lines which were touched
+        self._lines_through = {}
+        for line in LINES[WIN_LENGTH]:
+            for cell in line:
+                if cell not in self._lines_through:
+                    self._lines_through[cell] = []
+                self._lines_through[cell].append(line)
+
+        # remembers positions already reached this game (avoids going in circles)
+        self._seen_positions = set()
+
     def step(self, board, reserves, player, opponent):
         """Return the Move you want to play.
 
@@ -56,6 +69,7 @@ class StudentAgent(Agent):
         """
         start = time.perf_counter()
         deadline = start + STEP_TIME_LIMIT - SEARCH_MARGIN
+        self._seen_positions.add(state_key(board, reserves, player))
         # ALLOW_MOVES and WIN_LENGTH (from constants) are the rule flags of this game.
         # helpers.get_valid_moves / check_winner already respect them; your own
         # move generator and evaluation function must too.
@@ -95,6 +109,9 @@ class StudentAgent(Agent):
                 break
             best_move = candidate
             self.last_completed_depth = depth
+            # remember the position we're about to create so we don't waste time coming back to it
+            next_board, next_reserves = self._execute_child(board, reserves, player, best_move)
+            self._seen_positions.add(state_key(next_board, next_reserves, opponent))
         return best_move
 
     def _search_root(
@@ -159,6 +176,7 @@ class StudentAgent(Agent):
                     SEARCH_BOUND,
                     deadline,
                 )
+            score = self._repeat_penalty(score, next_board, next_reserves, opponent)
             if score > best_score or (
                 score == best_score
                 and original_order[move] < original_order[best_move]
@@ -260,7 +278,7 @@ class StudentAgent(Agent):
             if time.perf_counter() >= deadline:
                 raise _SearchTimeout
             next_board, next_reserves = self._execute_child(board, reserves, player, move)
-            if self._find_winner(next_board, player) == player:
+            if self._find_winner(next_board, player, move) == player:
                 return True
         return False
 
@@ -294,7 +312,7 @@ class StudentAgent(Agent):
             if time.perf_counter() >= deadline:
                 raise _SearchTimeout
             next_board, next_reserves = self._execute_child(board, reserves, player, move)
-            if self._find_winner(next_board, player) != EMPTY:
+            if self._find_winner(next_board, player, move) != EMPTY:
                 continue
             threats = self._fork_lines(next_board, next_reserves, player)
             destinations = {cell for _, cell in threats}
@@ -322,7 +340,7 @@ class StudentAgent(Agent):
             if time.perf_counter() >= deadline:
                 raise _SearchTimeout
             next_board, next_reserves = self._execute_child(board, reserves, opponent, reply)
-            winner = self._find_winner(next_board, opponent)
+            winner = self._find_winner(next_board, opponent, reply)
             if winner == opponent:
                 return False
             if winner == player:
@@ -389,7 +407,7 @@ class StudentAgent(Agent):
             if time.perf_counter() >= deadline:
                 raise _SearchTimeout
             next_board, next_reserves = self._execute_child(board, reserves, to_move, move)
-            winner = self._find_winner(next_board, to_move)
+            winner = self._find_winner(next_board, to_move, move)
             if exact:
                 next_owners, _ = top_view(next_board)
                 threats = self._fork_lines(next_board, next_reserves, to_move)
@@ -840,7 +858,7 @@ class StudentAgent(Agent):
             # try on copies, dont modify the actual position
             next_board, next_reserves = self._execute_child(board, reserves, player, move)
             # checks their revealed line first, even if we made a line too
-            if self._find_winner(next_board, player) == player:
+            if self._find_winner(next_board, player, move) == player:
                 wins.append(move)
         return wins
 
@@ -864,32 +882,44 @@ class StudentAgent(Agent):
         next_board[r, c, move.size] = player
         return next_board, next_reserves
 
-    def _find_winner(self, board, last_mover):
-        """same answer as check_winner but w/o numpy list so it's faster on the 4x4 board"""
-        # plain python lists instead
+    def _repeat_penalty(self, score, next_board, next_reserves, opponent):
+        """if this move goes back to a position from earlier in the game and we're ahead,
+        take off a little so we prefer making progress over going in circles"""
+        if score > 0 and state_key(next_board, next_reserves, opponent) in self._seen_positions:
+            return score - REPEAT_PENALTY
+        return score
+
+    def _find_winner(self, board, last_mover, move):
+        """same answer as check_winner, but only looks at the lines this move touched for added speed"""
+        # a new line has to go through where the piece landed (dest), or where is was lifted (src)
+        lines_to_check = list(self._lines_through[move.dest])
+        if move.src is not None:
+            lines_to_check += self._lines_through[move.src]
+
+        # normal python lists instead of numpy --> faster to read for small board
         cells = board.tolist()
 
-        # who's on top of each cell
-        owners = []
-        for r in range(BOARD_SIZE):
-            row = []
-            for c in range(BOARD_SIZE):
+        opponent = 3 - last_mover
+        mover_won = False
+        for line in lines_to_check:
+            opponent_count = 0
+            mover_count = 0
+            for r, c in line:
+                # go small -> large, a bigger piece overwrites smaller one
                 top = EMPTY
-                # small -> large. bigger pieces overwrites smaller ones
                 for size in range(NUM_SIZES):
                     if cells[r][c][size] != EMPTY:
                         top = cells[r][c][size]
-                row.append(top)
-            owners.append(row)
+                if top == opponent:
+                    opponent_count += 1
+                elif top == last_mover:
+                    mover_count += 1
+            # opponent wins right away, uncovering their line loses (even if we made ours too)
+            if opponent_count == WIN_LENGTH:
+                return opponent
+            if mover_count == WIN_LENGTH:
+                mover_won = True
 
-        # check opponent first bc uncovering their line loses even if we make ours too
-        opponent = 3 - last_mover
-        for side in [opponent, last_mover]:
-            for line in LINES[WIN_LENGTH]:
-                count = 0
-                for r, c in line:
-                    if owners[r][c] == side:
-                        count += 1
-                if count == WIN_LENGTH:
-                    return side
+        if mover_won:
+            return last_mover
         return EMPTY

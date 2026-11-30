@@ -25,7 +25,7 @@ class FastSuccessorTests(unittest.TestCase):
         self.assertTrue((actual_board == expected_board).all())
         self.assertTrue((actual_reserves == expected_reserves).all())
         self.assertEqual(
-            self.agent._find_winner(actual_board, player),
+            self.agent._find_winner(actual_board, player, move),
             check_winner(expected_board, player),
         )
 
@@ -45,8 +45,8 @@ class FastSuccessorTests(unittest.TestCase):
     def test_uncovering_gives_opponent_the_win(self):
         board, reserves = uncovering_risk_state()
         child_board, _ = self.agent._execute_child(board, reserves, PLAYER_1, DANGEROUS_UNCOVER)
-        self.assertEqual(self.agent._find_winner(child_board, PLAYER_1), PLAYER_2)
-
+        self.assertEqual(self.agent._find_winner(child_board, PLAYER_1, DANGEROUS_UNCOVER), PLAYER_2)
+        
     def test_matches_helpers_through_full_games(self):
         for seed in range(10):
             board, reserves, _, _ = new_game(seed)
