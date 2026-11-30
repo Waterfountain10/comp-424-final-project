@@ -259,9 +259,8 @@ class StudentAgent(Agent):
         for move in get_valid_moves(board, reserves, player):
             if time.perf_counter() >= deadline:
                 raise _SearchTimeout
-            next_board, next_reserves = copy_state(board, reserves)
-            execute_move(next_board, next_reserves, player, move)
-            if check_winner(next_board, player) == player:
+            next_board, next_reserves = self._execute_child(board, reserves, player, move)
+            if self._find_winner(next_board, player) == player:
                 return True
         return False
 
@@ -294,9 +293,8 @@ class StudentAgent(Agent):
         for index, move in enumerate(get_valid_moves(board, reserves, player)):
             if time.perf_counter() >= deadline:
                 raise _SearchTimeout
-            next_board, next_reserves = copy_state(board, reserves)
-            execute_move(next_board, next_reserves, player, move)
-            if check_winner(next_board, player) != EMPTY:
+            next_board, next_reserves = self._execute_child(board, reserves, player, move)
+            if self._find_winner(next_board, player) != EMPTY:
                 continue
             threats = self._fork_lines(next_board, next_reserves, player)
             destinations = {cell for _, cell in threats}
@@ -323,9 +321,8 @@ class StudentAgent(Agent):
         for reply in get_valid_moves(board, reserves, opponent):
             if time.perf_counter() >= deadline:
                 raise _SearchTimeout
-            next_board, next_reserves = copy_state(board, reserves)
-            execute_move(next_board, next_reserves, opponent, reply)
-            winner = check_winner(next_board, opponent)
+            next_board, next_reserves = self._execute_child(board, reserves, opponent, reply)
+            winner = self._find_winner(next_board, opponent)
             if winner == opponent:
                 return False
             if winner == player:
@@ -391,9 +388,8 @@ class StudentAgent(Agent):
         for index, move in enumerate(moves):
             if time.perf_counter() >= deadline:
                 raise _SearchTimeout
-            next_board, next_reserves = copy_state(board, reserves)
-            execute_move(next_board, next_reserves, to_move, move)
-            winner = check_winner(next_board, to_move)
+            next_board, next_reserves = self._execute_child(board, reserves, to_move, move)
+            winner = self._find_winner(next_board, to_move)
             if exact:
                 next_owners, _ = top_view(next_board)
                 threats = self._fork_lines(next_board, next_reserves, to_move)
@@ -842,9 +838,58 @@ class StudentAgent(Agent):
             if deadline is not None and time.perf_counter() >= deadline:
                 raise _SearchTimeout
             # try on copies, dont modify the actual position
-            next_board, next_reserves = copy_state(board, reserves)
-            execute_move(next_board, next_reserves, player, move)
+            next_board, next_reserves = self._execute_child(board, reserves, player, move)
             # checks their revealed line first, even if we made a line too
-            if check_winner(next_board, player) == player:
+            if self._find_winner(next_board, player) == player:
                 wins.append(move)
         return wins
+
+
+    def _execute_child(self, board, reserves, player, move):
+        """copy + execute_move w/o the legality check since it's already done in get_valid_moves anyway"""
+        # copies original position
+        next_board = board.copy()
+        next_reserves = reserves.copy()
+
+        if move.src is None:
+            # placing from reserve -> one less of that size
+            next_reserves[player, move.size] -= 1
+        else:
+            # moving on the board, lifts the piece, whatever was under it shows again
+            r, c = move.src
+            next_board[r, c, move.size] = EMPTY
+
+        # put the piece down
+        r, c = move.dest
+        next_board[r, c, move.size] = player
+        return next_board, next_reserves
+
+    def _find_winner(self, board, last_mover):
+        """same answer as check_winner but w/o numpy list so it's faster on the 4x4 board"""
+        # plain python lists instead
+        cells = board.tolist()
+
+        # who's on top of each cell
+        owners = []
+        for r in range(BOARD_SIZE):
+            row = []
+            for c in range(BOARD_SIZE):
+                top = EMPTY
+                # small -> large. bigger pieces overwrites smaller ones
+                for size in range(NUM_SIZES):
+                    if cells[r][c][size] != EMPTY:
+                        top = cells[r][c][size]
+                row.append(top)
+            owners.append(row)
+
+        # check opponent first bc uncovering their line loses even if we make ours too
+        opponent = 3 - last_mover
+        for side in [opponent, last_mover]:
+            for line in LINES[WIN_LENGTH]:
+                count = 0
+                for r, c in line:
+                    if owners[r][c] == side:
+                        count += 1
+                if count == WIN_LENGTH:
+                    return side
+        return EMPTY
