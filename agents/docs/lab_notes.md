@@ -280,3 +280,32 @@ Other runs (seeds 10–19, 20 games):
 - Mean step time 7–14% lower in full games.
 - The baseline exceeded its own 1.75 s internal deadline (max 1.81 s), because deadline checks only happen between units of work. The faster version stayed at or below 1.75 s in every run. The margin to the 2.0 s tournament limit is under 0.2 s, so consider raising `SEARCH_MARGIN`.
 - Depth 4 still does not complete within the time limit. The remaining cost is in leaf evaluation and the root `exact` tactical checks.
+
+
+## 2026-11-30 — avoid repetition when ahead
+
+### Goal
+
+All 4 draws vs the tactical snapshot (`50ff698`) ended at the 100-ply cap with the agent cycling through repeated positions (first repeat at ply 23–34). Avoid those cycles when ahead. Also speed up the winner check.
+
+### Change
+
+- `_find_winner` only checks lines through the move's `dest` and `src` (the position before a move never has a winner during search). Matched `check_winner` on 53,409 moves; 7.4 µs → 4.3 µs per call.
+- The agent remembers every position seen this game (`_seen_positions`, reset in `__init__`). At the root only, a move that returns to a seen position while its score is positive loses `REPEAT_PENALTY = 50`. When behind, repeating stays allowed.
+- A first version scored repeated positions as 0 inside `_minimax`. That let the search assume the opponent could "force a draw" by repeating, which is not a rule in this game, and it went 34-1-5 vs main's alpha-beta. Rejected.
+- New `tests/test_agent_repetition.py` (6 tests). 44 tests pass; validator PASS.
+
+### Results (strict, seats swapped)
+
+| Opponent | Before | After |
+|---|---:|---:|
+| main alpha-beta `1348535`, seeds 30–49, 40 games | 34-5-1 | 38-2-0 |
+| tactical `50ff698`, seeds 10–29, 40 games | 36-4-0 | 37-2-1 |
+| greedy, seeds 10–19, 20 games | 20-0-0 | 20-0-0 |
+| head-to-head vs faster successors, seeds 50–69, 40 games | — | 15-16-9 |
+
+Max step 1.75–1.78 s, no strikes.
+
+### Conclusion
+
+75-4-1 vs 70-9-1 over the two common opponents: draws mostly converted to wins, losses unchanged.
