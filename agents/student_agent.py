@@ -110,8 +110,8 @@ class StudentAgent(Agent):
             best_move = candidate
             self.last_completed_depth = depth
             # remember the position we're about to create so we don't waste time coming back to it
-            next_board, next_reserves = self._execute_child(board, reserves, player, best_move)
-            self._seen_positions.add(state_key(next_board, next_reserves, opponent))
+        next_board, next_reserves = self._execute_child(board, reserves, player, best_move)
+        self._seen_positions.add(state_key(next_board, next_reserves, opponent))
         return best_move
 
     def _search_root(
