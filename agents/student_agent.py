@@ -530,8 +530,7 @@ class StudentAgent(Agent):
 
     def evaluate(self, board, reserves, player, opponent) -> int:
         """
-        Board score, positive is better for player
-        Should stay relatively cheap as will be called many times during search
+        score the board from our side. positive is better for player
 
         Strategy:
         - Line score:
@@ -546,9 +545,6 @@ class StudentAgent(Agent):
         - Threats: small bonus for one winning cell, bigger bonus for 2 or more
         - Vulnerability: check the opponent's reserves and bigger pieces they can move from the board
         """
-        # TODO: benchmark evaluation cost before increasing search depth
-        # TODO consider last mover
-
         # lines and vulnerability use the same stacks
         view = self._eval_view(board)
         counts = reserves.tolist()
@@ -587,7 +583,7 @@ class StudentAgent(Agent):
         return owners, sizes, below
 
     def _score_lines(self, board, reserves, player, opponent, view=None, targets=None):
-        """how close we are to a line vs them."""
+        """how close we are to a line vs how close other player is."""
         if view is None:
             view = self._eval_view(board)
         owners, sizes, below = view
